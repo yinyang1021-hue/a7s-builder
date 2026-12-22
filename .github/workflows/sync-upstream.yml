@@ -1,0 +1,80 @@
+name: Sync Upstream Main
+
+on:
+  schedule:
+    # Daily at 02:00 UTC (10:00 Asia/Shanghai)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Fast-forward origin/main from upstream/main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout origin/main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream main and fast-forward
+        id: sync
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/A7s-AI/a7s-builder.git
+          git fetch upstream main --no-tags
+          git fetch origin custom --no-tags || true
+
+          BEFORE_SHA="$(git rev-parse HEAD)"
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+
+          echo "before_sha=${BEFORE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+
+          if [ "$BEFORE_SHA" = "$UPSTREAM_SHA" ]; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "origin/main is already up to date with upstream/main (${UPSTREAM_SHA})."
+          else
+            git merge --ff-only upstream/main
+            git push origin main
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "Updated origin/main: ${BEFORE_SHA} -> ${UPSTREAM_SHA}"
+          fi
+
+      - name: Write sync summary
+        env:
+          BEFORE_SHA: ${{ steps.sync.outputs.before_sha }}
+          UPSTREAM_SHA: ${{ steps.sync.outputs.upstream_sha }}
+          UPDATED: ${{ steps.sync.outputs.updated }}
+        run: |
+          {
+            echo "## Upstream Sync Summary"
+            echo ""
+            echo "- **Upstream**: \`A7s-AI/a7s-builder@main\`"
+            echo "- **Target**: \`origin/main\`"
+            echo "- **Updated**: \`${UPDATED}\`"
+            echo "- **Before**: \`${BEFORE_SHA}\`"
+            echo "- **Current**: \`${UPSTREAM_SHA}\`"
+            echo ""
+            if [ "$UPDATED" = "true" ]; then
+              echo "### New Upstream Commits"
+              git log --oneline "${BEFORE_SHA}..${UPSTREAM_SHA}" | sed 's/^/- /'
+              echo ""
+            fi
+            if git rev-parse --verify origin/custom >/dev/null 2>&1; then
+              AHEAD="$(git rev-list --count origin/custom..HEAD)"
+              echo "### Pending Commits for \`custom\`"
+              echo "- \`main\` is currently **${AHEAD}** commit(s) ahead of \`origin/custom\`."
+              if [ "$AHEAD" -gt 0 ]; then
+                echo ""
+                git log --oneline -n 20 origin/custom..HEAD | sed 's/^/- /'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
